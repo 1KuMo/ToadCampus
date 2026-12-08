@@ -1,0 +1,13 @@
+[Unit]
+Description=Rafraîchit campus-sync toutes les 3 heures
+Documentation=file://%h/campus-sync/README.md
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=3h
+RandomizedDelaySec=5min
+Persistent=true
+Unit=campus-sync.service
+
+[Install]
+WantedBy=timers.target

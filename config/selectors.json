@@ -1,0 +1,33 @@
+{
+  "_comment": "Optional Boostcamp selector overrides. Defaults are in campus_sync/boostcamp/selectors.py. Lists replace defaults; add selectors you discover with browser devtools. Copy useful machine-specific tweaks to config/selectors.local.json (gitignored).",
+  "cookie_accept": [
+    "button:has-text('Tout accepter')",
+    "button:has-text('Accepter')",
+    "button:has-text('Accept all')",
+    "[id*='cookie'] button"
+  ],
+  "course_link": [
+    ".coursebox a[href*='/course/view.php']",
+    "[data-region='course-content'] a[href*='/course/view.php']",
+    "a[href*='/course/view.php?id=']",
+    "a[href*='/course/view.php']"
+  ],
+  "assignment_item": [
+    "li.activity.modtype_assign",
+    "li.activity.assign",
+    "[data-for='cmitem'].modtype_assign",
+    ".activity.assign",
+    ".activity-item:has(a[href*='/mod/assign/view.php'])",
+    "tr:has(a[href*='/mod/assign/view.php'])",
+    "li:has(a[href*='/mod/assign/view.php'])"
+  ],
+  "calendar_event": [
+    "[data-region='event-list-item']",
+    "[data-region='event-item']",
+    ".calendar_event",
+    ".event"
+  ],
+  "direct_assignment_link": [
+    "a[href*='/mod/assign/view.php']"
+  ]
+}

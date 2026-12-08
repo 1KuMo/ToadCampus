@@ -1,0 +1,39 @@
+# Secrets and machine-specific configuration
+.env
+.env.*
+!.env.example
+config/selectors.local.json
+
+# Raw and normalized personal data
+data/
+browser_profile/
+browser_profile_*/
+snapshots/
+
+# Generated Markdown (may contain personal mail/course information)
+MAILS_IMPORTANTS.md
+EMPLOI_DU_TEMPS.md
+DEVOIRS.md
+SYNC_STATUS.md
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Logs
+*.log
+logs/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

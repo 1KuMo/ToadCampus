@@ -1,0 +1,19 @@
+[Unit]
+Description=Campus Sync (mails, emploi du temps, devoirs Boostcamp)
+Documentation=file://%h/campus-sync/README.md
+After=network-online.target
+Wants=network-online.target
+# Décommente si Proton Mail Bridge est un service utilisateur :
+# After=protonmail-bridge.service
+# Wants=protonmail-bridge.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/campus-sync
+ExecStart=%h/campus-sync/.venv/bin/python %h/campus-sync/sync.py all
+Environment=PYTHONUNBUFFERED=1
+# Une session Boostcamp avec 2FA manuelle peut dépasser les 90 s par défaut.
+TimeoutStartSec=30min
+Nice=10
+# Les données et le profil sont créés par l'utilisateur, pas par root.
+UMask=0077

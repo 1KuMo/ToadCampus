@@ -1,0 +1,9 @@
+# Core
+python-dotenv>=1.0,<2
+beautifulsoup4>=4.12,<5
+icalendar>=6.1,<7
+recurring-ical-events>=3.3,<4
+tzdata>=2024.1
+
+# Browser automation (Boostcamp)
+playwright>=1.49,<2
