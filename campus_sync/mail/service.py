@@ -12,7 +12,7 @@ from ..utils.files import atomic_write_bytes, atomic_write_text, ensure_dir, tim
 from .imap_client import ImapClient
 from .importance import classify_email
 from .models import ImportantEmail
-from .normalize import sender_matches_hints
+from .normalize import is_proton_system_email, sender_matches_hints
 from .render import render_mail
 
 
@@ -27,6 +27,24 @@ def run_mail(cfg: AppConfig, logger) -> ModuleRunResult:
     now = datetime.now(cfg.timezone)
     client = ImapClient(cfg.mail, cfg.timezone, logger)
     emails = client.fetch()
+
+    # Proton's own onboarding/storage notices are never school mail. Drop them
+    # before scoring and before writing normalized data (and keep only a count,
+    # not their subjects, in logs).
+    fetched_count = len(emails)
+    emails = [
+        email
+        for email in emails
+        if not is_proton_system_email(
+            email.sender_email,
+            email.sender_name,
+            email.subject,
+            email.body_text,
+        )
+    ]
+    proton_ignored = fetched_count - len(emails)
+    if proton_ignored:
+        logger.info("Mails : %s message(s) Proton ignoré(s)", proton_ignored)
 
     run_dir = ensure_dir(cfg.paths.mail_raw_dir / timestamp_slug(now))
     for email in emails:
@@ -67,6 +85,8 @@ def run_mail(cfg: AppConfig, logger) -> ModuleRunResult:
         "mailbox": cfg.mail.mailbox,
         "lookback_days": cfg.mail.lookback_days,
         "unread_only": cfg.mail.unread_only,
+        "fetched": fetched_count,
+        "proton_ignored": proton_ignored,
         "analyzed": len(emails),
         "retained": len(important),
         "messages": [
@@ -79,6 +99,10 @@ def run_mail(cfg: AppConfig, logger) -> ModuleRunResult:
                 "received_at": email.received_at.isoformat(),
                 "unread": email.is_unread,
                 "important": any(item.email.uid == email.uid for item in important),
+                "priority": any(
+                    item.email.uid == email.uid and item.is_priority
+                    for item in important
+                ),
                 "importance": next(
                     (
                         {

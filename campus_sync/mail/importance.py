@@ -21,7 +21,7 @@ from ..utils.text import (
     truncate,
 )
 from .models import FetchedEmail, ImportantEmail
-from .normalize import sender_matches_hints
+from .normalize import is_proton_system_email, sender_matches_hints
 
 
 @dataclass(frozen=True)
@@ -174,6 +174,13 @@ def classify_email(
 ) -> ImportantEmail | None:
     subject = strip_accents(email.subject)
     body = strip_accents(email.body_text[:12000])
+    if is_proton_system_email(
+        email.sender_email,
+        email.sender_name,
+        email.subject,
+        email.body_text,
+    ):
+        return None
     hint_match = sender_matches_hints(
         config.sender_hints,
         sender_name=email.sender_name,

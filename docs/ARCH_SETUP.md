@@ -138,7 +138,96 @@ Le profil navigateur contient des cookies de session :
 chmod 700 browser_profile
 ```
 
-## 6. systemd `--user`
+## 6. SoWeSign, Discord et rafraîchissement continu
+
+### SoWeSign (intégration SoWeBot)
+
+Le client est un portage propre et **lecture seule** de SoWeBot ; la source
+originale est conservée telle quelle dans `vendor/sowebot/` et n'est jamais
+modifiée.
+
+```dotenv
+SOWEBOT_ENABLED=true
+SWS_KEY=
+REFRESH_TOKEN=
+SOWEBOT_COURSE_TYPES=elearning,conference
+SOWEBOT_LOOKAHEAD_DAYS=7
+SOWEBOT_PERSIST_REFRESH=true
+```
+
+- `SWS_KEY` est le jeton d'accès, `REFRESH_TOKEN` le renouvelle (environ un
+  mois). Copie-les depuis ta session SoWeSign.
+- Sur `400/401`, le client rafraîchit **une fois**, réessaie une fois, puis
+  écrit le nouveau couple dans le `.env` de **ce projet** (`chmod 600`) si
+  `SOWEBOT_PERSIST_REFRESH=true`. Le dossier SoWeBot d'origine n'est jamais
+  touché.
+- Si le refresh token est expiré, le module échoue clairement : récupère un
+  nouveau couple et relance `sync.py sowebot`.
+- Aucune signature automatique : seules les fenêtres de pointage sont affichées.
+
+### Discord
+
+```dotenv
+DISCORD_ENABLED=true
+DISCORD_WEBHOOK_URL=
+# ou DISCORD_BOT_TOKEN= + DISCORD_CHANNEL_ID=
+# Salon dédié aux alertes SoWeSign (bot uniquement) :
+DISCORD_SOWEBOT_CHANNEL_ID=1575450822660198482
+# Mention optionnelle pour un mail critique (ID numérique Discord) :
+DISCORD_MENTION_USER_ID=
+DISCORD_NOTIFY_ON_UNCHANGED=false
+WATCH_INTERVAL_SECONDS=900
+```
+
+- Le digest est construit depuis `data/normalized/*.json` (aucun re-crawl).
+- Avec un **bot**, le digest principal va dans `DISCORD_CHANNEL_ID` et les
+  fenêtres/erreurs SoWeSign dans `DISCORD_SOWEBOT_CHANNEL_ID` (valeur par défaut
+  `1575450822660198482`). Avec un **webhook**, Discord fixe le salon : l'ID
+  SoWeSign est ignoré et son statut reste dans le digest principal, sans doublon.
+- Si `DISCORD_MENTION_USER_ID` est défini, un mail prioritaire (cours annulé ou
+  déplacé, changement de salle, examen/échéance urgente) ajoute
+  `<@ID> 🔴 **Mail prioritaire — action requise**` en tête du digest. Les
+  identifiants déjà notifiés sont conservés dans
+  `data/status/discord_mentions.json` : un même mail ne ping jamais deux fois,
+  même si le reste du digest change. Les mentions autorisées sont limitées à cet
+  ID configuré (`allowed_mentions.users`), jamais aux ID trouvés dans un mail.
+- Les mails émis par Proton (`proton.me`, `protonmail.com`, `notify.proton.me`)
+  et les notices d'onboarding/stockage ne sont jamais considérés comme
+  importants, y compris dans un ancien `latest.json`.
+- Un digest identique n'est pas renvoyé, sauf `DISCORD_NOTIFY_ON_UNCHANGED=true`
+  ou `sync.py notify` (envoi forcé). Un nouveau mail critique force toutefois un
+  envoi pour ne pas perdre le ping.
+- `sync.py watch` boucle toutes les `WATCH_INTERVAL_SECONDS`. Si une 2FA ou un
+  jeton expiré nécessite une action manuelle, la boucle s'arrête avec le code 2
+  au lieu de réessayer indéfiniment.
+
+### Runner Bash à deux cadences
+
+`scripts/run_loop.sh` est l'option recommandée pour attraper rapidement les
+fenêtres SoWeSign :
+
+```dotenv
+SOWEBOT_INTERVAL_SECONDS=300   # 5 min
+SYNC_INTERVAL_SECONDS=1800     # 30 min (3600 pour une heure)
+RUN_LOOP_TICK_SECONDS=15
+```
+
+- Toutes les `SOWEBOT_INTERVAL_SECONDS`, il lance `sync.py sowebot --notify`
+  (rafraîchissement + alerte sur le salon SoWeSign dédié).
+- Toutes les `SYNC_INTERVAL_SECONDS`, il lance `sync.py all --skip-sowebot`
+  (emploi du temps, Boostcamp, mails, digest Discord).
+- Un verrou d'instance (`data/status/run_loop.instance.lock`) empêche deux
+  boucles de tourner ensemble ; des verrous par job
+  (`data/status/run_loop_*.lock`) empêchent les chevauchements. Un job encore
+  occupé est sauté et journalisé, pas exécuté en parallèle.
+- Les logs horodatés vont sur la console (stdout/stderr) et dans
+  `data/logs/run_loop.log`.
+- `./scripts/run_loop.sh --once` exécute un cycle de chaque job pour tester et
+  renvoie un code non nul si l'un des deux échoue.
+
+Utilise **soit** ce runner, **soit** le timer/watch systemd, pas les deux.
+
+## 7. systemd `--user`
 
 ### Installation du service et du timer
 
@@ -157,9 +246,23 @@ systemctl --user status campus-sync.service
 journalctl --user -u campus-sync.service -n 100 --no-pager
 ```
 
-Le service est un `Type=oneshot` qui lance `sync.py all`. Le timer démarre
-3 minutes après le boot, puis toutes les 3 heures, avec un délai aléatoire et
+Le service est un `Type=oneshot` qui lance `sync.py all` (mails, emploi du
+temps, Boostcamp, SoWeSign, puis digest Discord). Le timer démarre 3 minutes
+après le boot, puis toutes les 3 heures, avec un délai aléatoire et
 `Persistent=true` (rattrapage après une machine éteinte).
+
+### Rafraîchissement continu (alternative au timer)
+
+```bash
+cp deploy/campus-sync-watch.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now campus-sync-watch.service
+```
+
+`campus-sync-watch.service` lance `sync.py watch` et redémarre en cas d'échec,
+sauf pour le code 2 (action manuelle requise) grâce à
+`RestartPreventExitStatus=2`. Utilise **soit** le timer, **soit** ce service,
+pas les deux, pour éviter les digests Discord en double.
 
 ### Fonctionner après la fermeture de la session SSH
 
@@ -201,12 +304,12 @@ systemctl --user start campus-sync.service
 journalctl --user -u campus-sync.service -f
 ```
 
-## 7. Sécurité et sauvegarde
+## 8. Sécurité et sauvegarde
 
 À ne jamais versionner :
 
-- `.env` (identifiants, token iCal) ;
-- `data/` (mails bruts, `.ics`, snapshots Boostcamp, logs) ;
+- `.env` (identifiants, token iCal, jetons SoWeSign, webhook Discord) ;
+- `data/` (mails bruts, `.ics`, snapshots Boostcamp, réponses SoWeSign, logs) ;
 - `browser_profile/` (cookies de session) ;
 - les fichiers Markdown générés (informations personnelles).
 
@@ -229,12 +332,16 @@ Sauvegarde minimale : `.env` (dans un gestionnaire de secrets), éventuellement
 sauvegarder `data/` ni le profil navigateur, qui peut être recréé par
 `sync.py boostcamp --login`.
 
-## 8. Dépannage
+## 9. Dépannage
 
 | Symptôme | Diagnostic |
 |---|---|
 | `IMAP en échec` | Bridge lancé ? IMAP activé ? mot de passe **Bridge** ? port 1143 libre ? |
 | `iCal HTTP 401/403` | token expiré : régénérer le lien côté Omnes et mettre à jour `ICAL_URL` |
+| SoWeSign `HTTP 401` | `SWS_KEY` expiré : le client rafraîchit une fois ; sinon recopier `SWS_KEY` + `REFRESH_TOKEN` dans `.env` |
+| SoWeSign refresh expiré | se reconnecter à SoWeSign, copier un nouveau couple de jetons, puis `sync.py sowebot` |
+| Digest Discord absent | vérifier `DISCORD_WEBHOOK_URL` (ou bot + salon) et `DISCORD_ENABLED` ; un digest identique est ignoré par design |
+| `watch` s'arrête avec le code 2 | action manuelle requise (2FA / jetons) ; corriger puis redémarrer l'unité |
 | `Chromium absent` | `.venv/bin/playwright install chromium` puis vérifier les bibliothèques natives |
 | Chromium ne démarre pas | lancer `sync.py boostcamp --headed --debug` pour voir l'erreur |
 | 2FA demandée en timer | comportement voulu : relancer `--login` en session graphique |
@@ -247,7 +354,7 @@ sauvegarder `data/` ni le profil navigateur, qui peut être recréé par
 Consulter aussi `SYNC_STATUS.md`, `data/status/latest.json` et
 `data/logs/campus-sync.log`. Les secrets y sont masqués.
 
-## 9. Mise à jour
+## 10. Mise à jour
 
 ```bash
 cd campus-sync

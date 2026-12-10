@@ -287,6 +287,43 @@ class BoostcampCrawler:
         return truncate(title, 140)
 
     # ---------------------------------------------------------------- scans
+    def _expand_course_sections(self, page) -> int:
+        """Best-effort: open tabs/collapsed sections before extracting.
+
+        Only in-page anchors (``href`` empty or starting with ``#``) are
+        clicked, so this never navigates away from the course. Failures are
+        ignored: the DOM scan still sees whatever sections are already visible.
+        """
+        clicked = 0
+        for key in ("course_tab", "section_toggle"):
+            for selector in self.selectors.get(key, []):
+                try:
+                    items = page.locator(selector)
+                    count = min(items.count(), 25)
+                except Exception:
+                    continue
+                for index in range(count):
+                    if clicked >= 30:
+                        break
+                    element = items.nth(index)
+                    try:
+                        if not element.is_visible():
+                            continue
+                        href = element.get_attribute("href") or ""
+                        if href and not href.startswith("#"):
+                            continue
+                        element.click(timeout=1200)
+                        clicked += 1
+                    except Exception:
+                        continue
+        if clicked:
+            try:
+                page.wait_for_timeout(250)
+            except Exception:
+                pass
+            self.logger.debug("%s onglet(s)/section(s) déplié(s)", clicked)
+        return clicked
+
     def _scan_course(self, page, course: Course) -> list[Assignment]:
         self._goto(page, course.url, guard=True)
         self._dismiss_cookies(page)
@@ -296,13 +333,32 @@ class BoostcampCrawler:
         if page_title and strip_accents(page_title) not in COURSE_TITLE_NOISE:
             course.title = page_title
 
+        self._expand_course_sections(page)
+
+        now = datetime.now(self.timezone)
         assignments = extract.extract_from_course_page(
             page,
             course,
             self.selectors,
             self.timezone,
             self.logger,
+            now=now,
         )
+        try:
+            assignments.extend(
+                extract.extract_from_course_sections(
+                    page,
+                    course,
+                    self.selectors,
+                    self.timezone,
+                    self.logger,
+                    now=now,
+                )
+            )
+        except Exception as exc:
+            self.logger.debug(
+                "Sections du cours %r ignorées : %s", course.title, exc
+            )
 
         enriched: dict[str, Assignment] = {}
         for assignment in assignments:
@@ -436,5 +492,10 @@ class BoostcampCrawler:
             existing.status = incoming.status
         if len(incoming.instructions) > len(existing.instructions):
             existing.instructions = incoming.instructions
+        for attribute in ("section", "week", "deadline_rule", "evidence"):
+            if not getattr(existing, attribute) and getattr(incoming, attribute):
+                setattr(existing, attribute, getattr(incoming, attribute))
+        if existing.confidence == "faible" and incoming.confidence != "faible":
+            existing.confidence = incoming.confidence
         if len(incoming.title) > len(existing.title) and incoming.source == "cours":
             existing.title = incoming.title

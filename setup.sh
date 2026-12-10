@@ -43,14 +43,17 @@ cat <<'EOF'
 Installation terminée.
 
 Étapes suivantes :
-  1. Éditer .env (Proton Bridge, ICAL_URL, Boostcamp) :
+  1. Éditer .env (Proton Bridge, ICAL_URL, Boostcamp, jetons SoWeSign,
+     webhook Discord) :
        chmod 600 .env && $EDITOR .env
   2. Vérifier l'environnement :
        .venv/bin/python sync.py doctor
   3. Première connexion Boostcamp / 2FA :
        .venv/bin/python sync.py boostcamp --login
-  4. Synchroniser :
+  4. Synchroniser (mails, emploi du temps, devoirs, pointages, Discord) :
        .venv/bin/python sync.py all
+  5. Rafraîchissement continu (optionnel) :
+       .venv/bin/python sync.py watch
 
 systemd : voir deploy/ et docs/ARCH_SETUP.md
 EOF

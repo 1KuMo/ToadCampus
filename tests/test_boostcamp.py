@@ -16,8 +16,14 @@ from zoneinfo import ZoneInfo
 
 from campus_sync.boostcamp import auth
 from campus_sync.boostcamp.crawl import BoostcampCrawler
-from campus_sync.boostcamp.extract import extract_due
-from campus_sync.boostcamp.models import Assignment, normalize_status
+from campus_sync.boostcamp.extract import (
+    apply_prose_deadline,
+    detect_week_label,
+    extract_due,
+    extract_prose_deadline,
+)
+from campus_sync.boostcamp.models import Assignment, CrawlResult, normalize_status
+from campus_sync.boostcamp.render import render_homework
 from campus_sync.boostcamp.selectors import DEFAULT_SELECTORS
 from campus_sync.config import BoostcampConfig
 from campus_sync.errors import AuthenticationError
@@ -95,6 +101,34 @@ class FakeCoursePage:
         if "course/view.php" in selector:
             return FakeCollection(self._anchors)
         return FakeCollection([])
+
+
+class FakeClickable:
+    def __init__(self, href: str = "", visible: bool = True) -> None:
+        self._href = href
+        self._visible = visible
+        self.clicks = 0
+
+    def is_visible(self) -> bool:
+        return self._visible
+
+    def get_attribute(self, name: str) -> str:
+        return self._href if name == "href" else ""
+
+    def click(self, timeout: int = 1000) -> None:
+        self.clicks += 1
+
+
+class FakeExpandPage:
+    def __init__(self, elements) -> None:
+        self._elements = list(elements)
+        self.waited: list[int] = []
+
+    def locator(self, selector: str):
+        return FakeCollection(self._elements)
+
+    def wait_for_timeout(self, milliseconds: int) -> None:
+        self.waited.append(milliseconds)
 
 
 class FakeTime:
@@ -521,6 +555,145 @@ class DueExtractionTests(unittest.TestCase):
         due, has_time, _ = extract_due(FakeElement([row]), selectors, TZ)
         self.assertTrue(has_time)
         self.assertEqual(due, datetime(2026, 12, 20, 23, 59, tzinfo=TZ))
+
+
+class SectionExpansionTests(unittest.TestCase):
+    def test_only_in_page_tabs_are_clicked(self) -> None:
+        in_page = FakeClickable("#section-48")
+        external = FakeClickable("/course/view.php?id=42")
+        no_href = FakeClickable("")
+        hidden = FakeClickable("#section-49", visible=False)
+        page = FakeExpandPage([in_page, external, no_href, hidden])
+
+        crawler = object.__new__(BoostcampCrawler)
+        crawler.selectors = {
+            "course_tab": ["fake-tab"],
+            "section_toggle": [],
+        }
+        crawler.logger = logging.getLogger("campus_sync.tests.expand")
+        crawler.logger.addHandler(logging.NullHandler())
+
+        clicked = crawler._expand_course_sections(page)
+
+        self.assertEqual(clicked, 2)
+        self.assertEqual(in_page.clicks, 1)
+        self.assertEqual(no_href.clicks, 1)
+        self.assertEqual(external.clicks, 0)
+        self.assertEqual(hidden.clicks, 0)
+        self.assertEqual(page.waited, [250])
+
+
+class ProseDeadlineTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 10, 12, 0, tzinfo=TZ)
+
+    def test_weekly_prose_rule_becomes_next_occurrence(self) -> None:
+        prose = extract_prose_deadline(
+            "Remise chaque dimanche à 23h55 de chaque semaine concernée.",
+            TZ,
+            now=self.NOW,
+        )
+        self.assertIsNotNone(prose)
+        assert prose is not None
+        self.assertEqual(prose.due, datetime(2026, 12, 13, 23, 55, tzinfo=TZ))
+        self.assertIn("dimanche", prose.rule.lower())
+        self.assertIn(prose.confidence, {"moyenne", "faible"})
+
+    def test_weekly_wording_variants(self) -> None:
+        cases = {
+            "Dépôt toutes les semaines le vendredi à 18h.": datetime(
+                2026, 12, 11, 18, 0, tzinfo=TZ
+            ),
+            "Dépôt le vendredi de chaque semaine à 18h.": datetime(
+                2026, 12, 11, 18, 0, tzinfo=TZ
+            ),
+            "Every week on Friday at 18:00.": datetime(
+                2026, 12, 11, 18, 0, tzinfo=TZ
+            ),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                prose = extract_prose_deadline(text, TZ, now=self.NOW)
+                self.assertIsNotNone(prose)
+                self.assertEqual(prose.due, expected)
+
+    def test_explicit_date_in_prose(self) -> None:
+        prose = extract_prose_deadline(
+            "À rendre avant le 15 décembre 2026 à 14h00.", TZ, now=self.NOW
+        )
+        self.assertIsNotNone(prose)
+        self.assertEqual(prose.due, datetime(2026, 12, 15, 14, 0, tzinfo=TZ))
+
+    def test_non_deadline_text_returns_none(self) -> None:
+        self.assertIsNone(
+            extract_prose_deadline(
+                "Bienvenue dans ce cours. Bonne lecture !", TZ, now=self.NOW
+            )
+        )
+
+    def test_week_label_detection(self) -> None:
+        self.assertEqual(detect_week_label("Semaine 48 — Projet"), "W48")
+        self.assertEqual(detect_week_label("Bloc W51"), "W51")
+        self.assertEqual(detect_week_label("Week 7"), "W07")
+        self.assertEqual(detect_week_label("Aucune semaine ici"), "")
+
+    def test_apply_prose_fills_missing_due_only(self) -> None:
+        assignment = Assignment(
+            title="Projet",
+            course="Communication",
+            status="À faire",
+        )
+        apply_prose_deadline(
+            assignment,
+            "Remise chaque dimanche à 23h55 de chaque semaine concernée.",
+            TZ,
+            now=self.NOW,
+        )
+        self.assertEqual(
+            assignment.due, datetime(2026, 12, 13, 23, 55, tzinfo=TZ)
+        )
+        self.assertTrue(assignment.due_has_time)
+        self.assertTrue(assignment.deadline_rule)
+        self.assertTrue(assignment.evidence)
+
+        structured = Assignment(
+            title="Projet",
+            course="Communication",
+            due=datetime(2026, 12, 12, 10, 0, tzinfo=TZ),
+        )
+        apply_prose_deadline(
+            structured,
+            "Remise chaque dimanche à 23h55.",
+            TZ,
+            now=self.NOW,
+        )
+        self.assertEqual(
+            structured.due, datetime(2026, 12, 12, 10, 0, tzinfo=TZ)
+        )
+
+    def test_render_shows_rule_and_confidence(self) -> None:
+        result = CrawlResult(
+            courses=[],
+            assignments=[
+                Assignment(
+                    title="Projet W48",
+                    course="Communication",
+                    due=datetime(2026, 12, 13, 23, 55, tzinfo=TZ),
+                    due_has_time=True,
+                    status="À faire",
+                    section="W48",
+                    week="W48",
+                    deadline_rule="chaque dimanche à 23h55",
+                    confidence="moyenne",
+                    evidence="Remise chaque dimanche à 23h55.",
+                )
+            ],
+        )
+        cfg = SimpleNamespace(timezone_name="Europe/Paris")
+        text = render_homework(result, cfg=cfg, now=self.NOW)
+        self.assertIn("Règles de remise détectées", text)
+        self.assertIn("chaque dimanche à 23h55", text)
+        self.assertIn("Semaine / section", text)
+        self.assertIn("🟡", text)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Render the iCal schedule as a readable weekly Markdown page."""
+"""Render the iCal schedule as a Pronote-like weekly Markdown page."""
 
 from __future__ import annotations
 
@@ -12,6 +12,18 @@ from ..utils.dates import (
     format_time_fr,
 )
 from ..utils.text import md_escape, md_link
+from .agenda import (
+    clean_location,
+    clean_notes,
+    day_heading,
+    event_kind,
+    event_room,
+    event_state,
+    event_teacher,
+    parse_title,
+    state_badge,
+    time_label,
+)
 from .models import ScheduleEvent
 
 
@@ -29,38 +41,80 @@ def _week_range_label(day: date) -> str:
     return f"Semaine {week} · {days}"
 
 
-def _time_label(event: ScheduleEvent) -> str:
-    if event.all_day:
-        return "Journée"
-    if event.end and event.end.date() == event.start.date():
-        return f"{format_time_fr(event.start)} – {format_time_fr(event.end)}"
-    if event.end:
-        return (
-            f"{format_time_fr(event.start)} → "
-            f"{format_date_short_fr(event.end)} {format_time_fr(event.end)}"
-        )
-    return format_time_fr(event.start)
+def _summary(events: list[ScheduleEvent], now: datetime) -> list[str]:
+    """Short "now / next" block shown under the header."""
+    active = [
+        event
+        for event in events
+        if not event.cancelled
+        and not event.all_day
+        and event.start <= now <= (event.end or event.start)
+    ]
+    upcoming = sorted(
+        (
+            event
+            for event in events
+            if not event.cancelled and event.start > now
+        ),
+        key=lambda event: (event.start, event.title.lower()),
+    )
+
+    def describe(event: ScheduleEvent) -> str:
+        when = time_label(event)
+        if event.start.date() != now.date():
+            when = f"{format_date_short_fr(event.start)} {when}"
+        parsed = parse_title(event.title, event.notes)
+        parts = [f"`{when}`", f"**{md_escape(parsed.course)}**"]
+        teacher = event_teacher(event, parsed)
+        if teacher:
+            parts.append(f"_{md_escape(teacher)}_")
+        room = event_room(event, max_parts=1)
+        if room:
+            parts.append(f"📍 {md_escape(room)}")
+        return " · ".join(parts)
+
+    lines: list[str] = []
+    if active:
+        lines.append("> 🟢 **En cours :** " + " · ".join(describe(e) for e in active[:2]))
+    if upcoming:
+        prefix = "> **Prochain :**" if active else "> ⏭️ **Prochain cours :**"
+        lines.append(f"{prefix} {describe(upcoming[0])}")
+    return lines
 
 
-def _render_event(event: ScheduleEvent) -> list[str]:
-    title = md_escape(event.title)
+def _render_event(event: ScheduleEvent, now: datetime) -> list[str]:
+    parsed = parse_title(event.title, event.notes)
+    course = md_escape(parsed.course)
     if event.cancelled:
-        title = f"~~{title}~~ · **ANNULÉ**"
+        course = f"~~{course}~~"
+    teacher = event_teacher(event, parsed)
+    room = event_room(event)
+    kind = event_kind(event.title, event.notes, parsed.kind)
+    state = event_state(event, now)
 
-    line = f"- `{_time_label(event)}` **{title}**"
-    if event.room:
-        line += f" · {md_escape(event.room)}"
-    if event.url:
-        line += f" · {md_link('détails', event.url)}"
+    line = f"- `{time_label(event)}` **{course}**"
+    if teacher:
+        line += f" · _{md_escape(teacher)}_"
+    if room:
+        line += f" · 📍 {md_escape(room)}"
+    line += state_badge(state)
     lines = [line]
 
-    if event.location and event.location != event.room:
-        lines.append(f"  - **Lieu :** {md_escape(event.location)}")
-    if event.teacher:
-        lines.append(f"  - **Enseignant :** {md_escape(event.teacher)}")
-    if event.notes:
-        note_text = event.notes.replace("\n", " ").strip()
-        lines.append(f"  - **Notes :** {md_escape(note_text)}")
+    details: list[str] = []
+    if kind and kind != "Cours":
+        details.append(f"**Type :** {md_escape(kind)}")
+    notes = clean_notes(
+        event.notes,
+        course=parsed.course,
+        teacher=teacher,
+        room=clean_location(event.room or event.location),
+    )
+    if notes:
+        details.append(f"**Notes :** {md_escape(notes)}")
+    if event.url:
+        details.append(md_link("détails", event.url))
+    if details:
+        lines.append("  - " + " · ".join(details))
     return lines
 
 
@@ -76,7 +130,9 @@ def render_schedule(
     for event in events:
         grouped.setdefault(event.start.date(), []).append(event)
     for day_events in grouped.values():
-        day_events.sort(key=lambda item: (item.all_day is False, item.start, item.title.lower()))
+        day_events.sort(
+            key=lambda item: (item.all_day is False, item.start, item.title.lower())
+        )
 
     lines = [
         "# Emploi du temps",
@@ -86,8 +142,9 @@ def render_schedule(
         f"> Fenêtre : **{format_date_long_fr(window_start.date())} → "
         f"{format_date_long_fr(window_end.date())}** · "
         f"**{len(events)}** événement(s)",
-        "",
     ]
+    lines.extend(_summary(events, now))
+    lines.append("")
 
     if not events:
         lines.extend(
@@ -107,6 +164,7 @@ def render_schedule(
         current_week: tuple[int, int] | None = None
         cursor = window_start.date()
         today = now.date()
+        tomorrow = today + timedelta(days=1)
         while cursor <= window_end.date():
             day_events = grouped.get(cursor)
             if day_events:
@@ -114,12 +172,14 @@ def render_schedule(
                 if week_key != current_week:
                     current_week = week_key
                     lines.extend([f"## {_week_range_label(cursor)}", ""])
-                heading = format_date_long_fr(cursor)
+                heading = day_heading(cursor)
                 if cursor == today:
                     heading += " · **aujourd'hui**"
+                elif cursor == tomorrow:
+                    heading += " · **demain**"
                 lines.extend([f"### {heading}", ""])
                 for event in day_events:
-                    lines.extend(_render_event(event))
+                    lines.extend(_render_event(event, now))
                 lines.append("")
             cursor += timedelta(days=1)
 
@@ -131,6 +191,11 @@ def render_schedule(
             "",
             "- Les dates sont converties dans le fuseau `APP_TIMEZONE`.",
             "- Les événements récurrents sont développés via `recurring-ical-events`.",
+            "- Les titres sont nettoyés des suffixes de cohorte et de type "
+            "(`Bch … Gr2`, code de séance) ainsi que des informations répétées "
+            "du flux, pour garder un agenda lisible.",
+            "- `🟢 en cours` / `⚪ terminé` sont calculés à partir de l'heure du "
+            "rafraîchissement ; relancez le module pour actualiser.",
             "- **Fallback optionnel :** si le flux iCal est indisponible ou incomplet, "
             "SoWeSign et Boostcamp restent les sources de secours. Vérifiez les "
             "changements de salle la veille sur l'une de ces plateformes.",

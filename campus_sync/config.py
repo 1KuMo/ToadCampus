@@ -88,6 +88,12 @@ class Paths:
     schedule_normalized_dir: Path
     boostcamp_raw_dir: Path
     boostcamp_normalized_dir: Path
+    sowebot_raw_dir: Path
+    sowebot_normalized_dir: Path
+    sowebot_status_output: Path
+    discord_state_file: Path
+    discord_sowebot_state_file: Path
+    discord_mention_state_file: Path
     log_file: Path
 
 
@@ -107,6 +113,7 @@ class MailConfig:
     require_sender_hint: bool
     min_score: float
     timeout_seconds: int = 45
+    required: bool = False
 
     @property
     def configured(self) -> bool:
@@ -149,6 +156,56 @@ class BoostcampConfig:
 
 
 @dataclass(frozen=True)
+class SowebotConfig:
+    """SoWeSign attendance windows, derived from the original SoWeBot."""
+
+    enabled: bool
+    access_token: str
+    refresh_token: str
+    api_url: str
+    refresh_url: str
+    course_types: list[str]
+    timeout_seconds: int
+    persist_refresh: bool
+    env_file: Path
+    lookahead_days: int
+
+    @property
+    def configured(self) -> bool:
+        return self.enabled and bool(self.access_token or self.refresh_token)
+
+
+@dataclass(frozen=True)
+class DiscordConfig:
+    """Optional digest delivery through a webhook or a bot token."""
+
+    enabled: bool
+    webhook_url: str
+    bot_token: str
+    channel_id: str
+    sowebot_channel_id: str
+    mention_user_id: str
+    notify_on_unchanged: bool
+    timeout_seconds: int
+
+    @property
+    def configured(self) -> bool:
+        if not self.enabled:
+            return False
+        return bool(self.webhook_url or (self.bot_token and self.channel_id))
+
+    @property
+    def sowebot_channel_configured(self) -> bool:
+        """True when a bot can route SoWeSign alerts to its own channel."""
+        return bool(self.enabled and self.bot_token and self.sowebot_channel_id)
+
+
+@dataclass(frozen=True)
+class WatchConfig:
+    interval_seconds: int
+
+
+@dataclass(frozen=True)
 class AppConfig:
     root: Path
     timezone_name: str
@@ -158,10 +215,21 @@ class AppConfig:
     mail: MailConfig
     schedule: ScheduleConfig
     boostcamp: BoostcampConfig
+    sowebot: SowebotConfig
+    discord: DiscordConfig
+    watch: WatchConfig
 
     @property
     def secrets(self) -> list[str]:
-        values = [self.mail.password, self.boostcamp.password, self.schedule.ical_url]
+        values = [
+            self.mail.password,
+            self.boostcamp.password,
+            self.schedule.ical_url,
+            self.sowebot.access_token,
+            self.sowebot.refresh_token,
+            self.discord.webhook_url,
+            self.discord.bot_token,
+        ]
         return [value for value in values if value]
 
     def ensure_runtime_dirs(self) -> None:
@@ -177,6 +245,8 @@ class AppConfig:
             self.paths.schedule_normalized_dir,
             self.paths.boostcamp_raw_dir,
             self.paths.boostcamp_normalized_dir,
+            self.paths.sowebot_raw_dir,
+            self.paths.sowebot_normalized_dir,
         ):
             ensure_dir(path)
         ensure_dir(self.boostcamp.profile_dir)
@@ -229,6 +299,9 @@ def load_config(root: Path | None = None) -> AppConfig:
         raise ConfigError(f"LOG_LEVEL must be DEBUG/INFO/WARNING/ERROR/CRITICAL, got {log_level!r}")
 
     data_dir = _resolve_path(root, _env("DATA_DIR", "data"))
+    sowebot_status_output = _resolve_path(
+        root, _env("SOWEBOT_STATUS_FILE", "SOWEBOT_STATUS.md").strip() or "SOWEBOT_STATUS.md"
+    )
     paths = Paths(
         root=root,
         data_dir=data_dir,
@@ -246,6 +319,12 @@ def load_config(root: Path | None = None) -> AppConfig:
         schedule_normalized_dir=data_dir / "normalized" / "schedule",
         boostcamp_raw_dir=data_dir / "raw" / "boostcamp",
         boostcamp_normalized_dir=data_dir / "normalized" / "boostcamp",
+        sowebot_raw_dir=data_dir / "raw" / "sowebot",
+        sowebot_normalized_dir=data_dir / "normalized" / "sowebot",
+        sowebot_status_output=sowebot_status_output,
+        discord_state_file=data_dir / "status" / "discord_last.json",
+        discord_sowebot_state_file=data_dir / "status" / "discord_sowebot_last.json",
+        discord_mention_state_file=data_dir / "status" / "discord_mentions.json",
         log_file=data_dir / "logs" / "campus-sync.log",
     )
 
@@ -269,6 +348,7 @@ def load_config(root: Path | None = None) -> AppConfig:
         require_sender_hint=_env_bool("MAIL_REQUIRE_SENDER_HINT", False),
         min_score=float(_env("MAIL_IMPORTANCE_MIN_SCORE", "3") or 3),
         timeout_seconds=_env_int("IMAP_TIMEOUT_SECONDS", 45, minimum=5, maximum=300),
+        required=_env_bool("MAIL_REQUIRED", False),
     )
 
     schedule = ScheduleConfig(
@@ -316,6 +396,45 @@ def load_config(root: Path | None = None) -> AppConfig:
         selectors=selectors,
     )
 
+    sowebot = SowebotConfig(
+        enabled=_env_bool("SOWEBOT_ENABLED", True),
+        access_token=_env("SWS_KEY", "").strip() or _env("SOWEBOT_ACCESS_TOKEN", "").strip(),
+        refresh_token=_env("REFRESH_TOKEN", "").strip()
+        or _env("SOWEBOT_REFRESH_TOKEN", "").strip(),
+        api_url=_env(
+            "SOWEBOT_API_URL",
+            "https://app.sowesign.com/api/student-portal/future-courses?limit=25",
+        ).strip(),
+        refresh_url=_env(
+            "SOWEBOT_REFRESH_URL",
+            "https://app.sowesign.com/api/portal/authentication/token/refresh",
+        ).strip(),
+        course_types=[
+            item.upper() for item in _env_list("SOWEBOT_COURSE_TYPES") or ["elearning", "conference"]
+        ],
+        timeout_seconds=_env_int("SOWEBOT_TIMEOUT_SECONDS", 15, minimum=5, maximum=120),
+        persist_refresh=_env_bool("SOWEBOT_PERSIST_REFRESH", True),
+        env_file=env_file,
+        lookahead_days=_env_int("SOWEBOT_LOOKAHEAD_DAYS", 7, minimum=1, maximum=60),
+    )
+
+    discord = DiscordConfig(
+        enabled=_env_bool("DISCORD_ENABLED", True),
+        webhook_url=_env("DISCORD_WEBHOOK_URL", "").strip(),
+        bot_token=_env("DISCORD_BOT_TOKEN", "").strip(),
+        channel_id=_env("DISCORD_CHANNEL_ID", "").strip(),
+        sowebot_channel_id=_env(
+            "DISCORD_SOWEBOT_CHANNEL_ID", "1575450822660198482"
+        ).strip(),
+        mention_user_id=_env("DISCORD_MENTION_USER_ID", "").strip(),
+        notify_on_unchanged=_env_bool("DISCORD_NOTIFY_ON_UNCHANGED", False),
+        timeout_seconds=_env_int("DISCORD_TIMEOUT_SECONDS", 20, minimum=5, maximum=120),
+    )
+
+    watch = WatchConfig(
+        interval_seconds=_env_int("WATCH_INTERVAL_SECONDS", 900, minimum=60, maximum=86400),
+    )
+
     return AppConfig(
         root=root,
         timezone_name=timezone_name,
@@ -325,4 +444,7 @@ def load_config(root: Path | None = None) -> AppConfig:
         mail=mail,
         schedule=schedule,
         boostcamp=boostcamp,
+        sowebot=sowebot,
+        discord=discord,
+        watch=watch,
     )

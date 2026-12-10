@@ -1,4 +1,4 @@
-"""Command-line interface: sync.py <all|mail|schedule|boostcamp|doctor>."""
+"""Command-line interface: sync.py <all|mail|schedule|boostcamp|sowebot|watch|notify|doctor>."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from . import __version__
 from .config import load_config
 from .errors import ConfigError
 from .logging_setup import setup_logging
-from .pipeline import run_modules
+from .pipeline import ALL_MODULES, execute_modules, run_modules, run_watch
 
 
 def _common_parser() -> argparse.ArgumentParser:
@@ -32,20 +32,36 @@ def build_parser() -> argparse.ArgumentParser:
     common = _common_parser()
     parser = argparse.ArgumentParser(
         prog="sync.py",
-        description="Synchronise mails, emploi du temps et devoirs Boostcamp.",
+        description=(
+            "Synchronise mails, emploi du temps, devoirs Boostcamp et pointages "
+            "SoWeSign, puis envoie un digest Discord."
+        ),
         parents=[common],
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser(
+    all_parser = sub.add_parser(
         "all",
         parents=[common],
-        help="Exécuter les trois modules (mails, emploi du temps, Boostcamp).",
+        help="Exécuter tous les modules puis envoyer le digest Discord.",
+    )
+    all_parser.add_argument(
+        "--skip-sowebot",
+        action="store_true",
+        help="Ne pas rafraîchir SoWeSign (utilisé par le runner à deux cadences).",
     )
     sub.add_parser("mail", parents=[common], help="Mails Proton -> MAILS_IMPORTANTS.md.")
     sub.add_parser(
         "schedule", parents=[common], help="Flux iCal -> EMPLOI_DU_TEMPS.md."
+    )
+    sowebot = sub.add_parser(
+        "sowebot", parents=[common], help="Fenêtres de pointage SoWeSign -> SOWEBOT_STATUS.md."
+    )
+    sowebot.add_argument(
+        "--notify",
+        action="store_true",
+        help="Envoyer aussi l'alerte SoWeSign sur son salon Discord dédié.",
     )
 
     boost = sub.add_parser(
@@ -60,6 +76,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--headed",
         action="store_true",
         help="Afficher Chromium sans attendre la 2FA (diagnostic).",
+    )
+
+    watch = sub.add_parser(
+        "watch",
+        parents=[common],
+        help="Rafraîchir tous les modules en continu (boucle locale).",
+    )
+    watch.add_argument(
+        "--interval",
+        type=int,
+        metavar="SECONDS",
+        help="Délai entre deux rafraîchissements (défaut : WATCH_INTERVAL_SECONDS).",
+    )
+    watch.add_argument(
+        "--once",
+        action="store_true",
+        help="Exécuter un seul cycle puis quitter (utile pour tester).",
+    )
+
+    notify = sub.add_parser(
+        "notify",
+        parents=[common],
+        help="Envoyer immédiatement le digest Discord depuis les données locales.",
+    )
+    notify.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Afficher le digest sans l'envoyer.",
     )
 
     doctor = sub.add_parser(
@@ -118,6 +162,18 @@ def run_doctor(cfg, logger, *, online: bool) -> int:
             cfg.boostcamp.has_credentials,
             "BOOSTCAMP_USER/PASSWORD vides — session persistante uniquement",
         ),
+        (
+            "SoWeSign (SoWeBot)",
+            cfg.sowebot.configured,
+            "SWS_KEY / REFRESH_TOKEN absents — module pointages ignoré",
+        ),
+        (
+            "Discord",
+            cfg.discord.configured,
+            "DISCORD_WEBHOOK_URL ou DISCORD_BOT_TOKEN + DISCORD_CHANNEL_ID absents "
+            "— digest ignoré ; DISCORD_SOWEBOT_CHANNEL_ID route les alertes SoWeSign "
+            "quand un bot est configuré",
+        ),
     ):
         checks.append((configured, f"{module_name} configuré" if configured else hint))
 
@@ -125,6 +181,7 @@ def run_doctor(cfg, logger, *, online: bool) -> int:
         import bs4  # noqa: F401
         import icalendar  # noqa: F401
         import recurring_ical_events  # noqa: F401
+        import requests  # noqa: F401
         import dotenv  # noqa: F401
 
         checks.append((True, "Dépendances Python principales importables"))
@@ -159,6 +216,7 @@ def run_doctor(cfg, logger, *, online: bool) -> int:
         cfg.paths.mails_output,
         cfg.paths.schedule_output,
         cfg.paths.homework_output,
+        cfg.paths.sowebot_status_output,
     ):
         logger.info(
             "%s %s",
@@ -194,6 +252,21 @@ def run_doctor(cfg, logger, *, online: bool) -> int:
                 checks.append((False, f"iCal en échec : {exc}"))
         else:
             checks.append((False, "Test iCal impossible : ICAL_URL absent"))
+
+        if cfg.sowebot.configured:
+            from .sowebot.client import SowebotClient
+
+            try:
+                courses = SowebotClient(cfg.sowebot, logger).fetch_courses(
+                    cfg.timezone
+                )
+                checks.append(
+                    (True, f"SoWeSign OK — {len(courses)} occurrence(s) récupérée(s)")
+                )
+            except Exception as exc:
+                checks.append((False, f"SoWeSign en échec : {exc}"))
+        else:
+            checks.append((False, "Test SoWeSign impossible : jetons absents"))
 
     logger.info("Diagnostic campus-sync")
     hard_failure = False
@@ -231,18 +304,79 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "doctor":
             return run_doctor(cfg, logger, online=args.online)
 
+        if args.command == "notify":
+            from .discord.notify import (
+                build_digest,
+                build_sowebot_alert,
+                deliver_digest,
+                deliver_sowebot_alert,
+            )
+
+            if args.dry_run:
+                print(build_digest(cfg))
+                if cfg.discord.sowebot_channel_configured:
+                    alert = build_sowebot_alert(cfg)
+                    if alert:
+                        print("\n---\n")
+                        print(alert)
+                return 0
+            if not cfg.discord.configured and not cfg.discord.sowebot_channel_configured:
+                logger.error(
+                    "Discord n'est pas configuré : renseignez DISCORD_WEBHOOK_URL, "
+                    "ou DISCORD_BOT_TOKEN + DISCORD_CHANNEL_ID "
+                    "(+ DISCORD_SOWEBOT_CHANNEL_ID pour les alertes SoWeSign)."
+                )
+                return 2
+            if cfg.discord.configured:
+                result = deliver_digest(cfg, logger, force=True)
+                logger.info("Digest Discord : %s", result)
+            if cfg.discord.sowebot_channel_configured:
+                result = deliver_sowebot_alert(cfg, logger, force=True)
+                logger.info("Alerte SoWeSign : %s", result)
+            return 0
+
+        if args.command == "watch":
+            logger.info(
+                "Mode watch : rafraîchissement continu. Arrêt automatique si une "
+                "action manuelle (2FA / jetons) est requise."
+            )
+            return run_watch(
+                cfg,
+                logger,
+                interval=args.interval,
+                max_runs=1 if args.once else 0,
+            )
+
+        if args.command == "sowebot" and args.notify:
+            from .discord.notify import deliver_sowebot_alert
+
+            report = execute_modules(["sowebot"], cfg, logger)
+            if cfg.discord.sowebot_channel_configured:
+                try:
+                    result = deliver_sowebot_alert(cfg, logger, report=report)
+                    logger.info("Alerte SoWeSign : %s", result)
+                except Exception as exc:
+                    logger.error("Alerte SoWeSign impossible : %s", exc)
+                    return 1
+            return 1 if report.has_errors else 0
+
         names = {
-            "all": ["mail", "schedule", "boostcamp"],
+            "all": list(ALL_MODULES),
             "mail": ["mail"],
             "schedule": ["schedule"],
             "boostcamp": ["boostcamp"],
+            "sowebot": ["sowebot"],
         }[args.command]
+        if args.command == "all" and args.skip_sowebot:
+            names = [name for name in names if name != "sowebot"]
         if args.command == "boostcamp" and args.login:
             logger.info(
                 "Mode --login : Chromium visible. Terminez la connexion/2FA dans "
                 "la fenêtre ; le script attend puis lance le crawl."
             )
-        return run_modules(names, cfg, logger)
+        # `all` also delivers the Discord digest; single-module runs stay local
+        # so they can be used for debugging without spamming the channel.
+        return run_modules(names, cfg, logger, deliver=args.command == "all")
     except KeyboardInterrupt:
         logger.warning("Interrompu par l'utilisateur")
         return 130

@@ -151,6 +151,47 @@ class ImportanceTests(unittest.TestCase):
         assert kept is not None
         self.assertTrue(kept.sender_hint)
 
+    def test_proton_system_notice_is_never_important(self) -> None:
+        results = [
+            classify_email(
+                email(
+                    "Get started with Proton Mail and increase your storage for free",
+                    "Upgrade now and discover the mobile app.",
+                    sender_name="Proton Mail",
+                    sender_email="no-reply@notify.proton.me",
+                ),
+                mail_config(),
+                TZ,
+                now=NOW,
+            ),
+            classify_email(
+                email(
+                    "Changement de salle",
+                    "Le cours est déplacé en salle B204.",
+                    sender_name="Proton Team",
+                    sender_email="team@protonmail.com",
+                ),
+                mail_config(),
+                TZ,
+                now=NOW,
+            ),
+        ]
+        self.assertEqual(results, [None, None])
+
+    def test_a_school_mail_mentioning_proton_is_kept(self) -> None:
+        result = classify_email(
+            email(
+                "Changement de salle",
+                "Le cours est déplacé en salle B204 ; votre compte Proton reste actif.",
+                sender_name="Scolarité",
+                sender_email="scolarite@example.test",
+            ),
+            mail_config(),
+            TZ,
+            now=NOW,
+        )
+        self.assertIsNotNone(result)
+
     def test_high_threshold_filters_everything(self) -> None:
         result = classify_email(
             email("Changement de salle", "Le cours est en salle B204."),

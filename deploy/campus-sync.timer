@@ -1,5 +1,5 @@
 [Unit]
-Description=Rafraîchit campus-sync toutes les 3 heures
+Description=Rafraîchit campus-sync toutes les 3 heures (mails, emploi du temps, Boostcamp, SoWeSign, Discord)
 Documentation=file://%h/campus-sync/README.md
 
 [Timer]

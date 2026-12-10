@@ -17,6 +17,9 @@ MODULE_LABELS = {
     "mail": "Mails importants",
     "schedule": "Emploi du temps",
     "boostcamp": "Devoirs Boostcamp",
+    "sowebot": "Pointages SoWeSign",
+    "discord": "Digest Discord",
+    "sowebot_discord": "Alerte SoWeSign",
 }
 
 
@@ -30,6 +33,7 @@ class ModuleOutcome:
     duration_seconds: float = 0.0
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    fatal: bool = False
 
     @property
     def label(self) -> str:
@@ -79,12 +83,19 @@ class StatusReport:
         if problems:
             lines.extend(["", "## Détails"])
             for outcome in problems:
+                detail = redact(outcome.message, cfg.secrets)
+                if outcome.fatal:
+                    detail += (
+                        "\n\n**Action manuelle requise** : relancez "
+                        "`sync.py boostcamp --login` (ou renouvelez les jetons "
+                        "SoWeSign), puis redémarrez le rafraîchissement."
+                    )
                 lines.extend(
                     [
                         "",
                         f"### {outcome.icon} {outcome.label}",
                         "",
-                        redact(outcome.message, cfg.secrets),
+                        detail,
                     ]
                 )
 
@@ -114,6 +125,7 @@ class StatusReport:
                     "output": str(item.output) if item.output else None,
                     "count": item.count,
                     "duration_seconds": round(item.duration_seconds, 3),
+                    "fatal": item.fatal,
                 }
                 for item in self.outcomes
             ],

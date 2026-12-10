@@ -15,7 +15,10 @@ permettre un ajustement sans deviner.
 my_parcours.php
   ├─ collecte des liens /course/view.php?id=...
   ├─ pour chaque cours :
+  │    ├─ onglets/blocs repliés (dépliés si le lien reste sur la page)
+  │    ├─ sections hebdomadaires (W48–W51, Semaine 48, onglets)
   │    ├─ lignes d'activités (li.activity, .assign, liens /mod/assign/view.php)
+  │    ├─ consignes en prose autour des remises (« chaque dimanche à 23h55 »)
   │    ├─ détail de chaque devoir (/mod/assign/view.php?id=...)
   │    └─ fusion des informations
   ├─ calendar/view.php?view=upcoming   (filet de sécurité)
@@ -30,7 +33,10 @@ my_parcours.php
 3. le texte autour des libellés (`échéance`, `remise`, `deadline`, `due`) est
    analysé ;
 4. les liens directs `/mod/assign/view.php` servent de dernier recours ;
-5. les pages sont archivées sous `data/raw/boostcamp/<run-id>/`.
+5. les blocs hebdomadaires et la prose autour des remises sont extraits avec
+   une règle conservée telle quelle et un niveau de confiance
+   (🟢 structuré, 🟡 texte, 🟠 récurrent/absent) ;
+6. les pages sont archivées sous `data/raw/boostcamp/<run-id>/`.
 
 ## 2. Fichiers de sélecteurs
 
@@ -72,6 +78,10 @@ BOOSTCAMP_LOCAL_SELECTORS_FILE=config/selectors.local.json
 |---|---|
 | `course_link` | liens vers les cours (`/course/view.php?id=...`) |
 | `course_title` | titre du cours sur sa page |
+| `course_section` | blocs/sections d'un cours (`li.section`, `[data-region='section']`…) |
+| `section_title` | titre d'une section (`h3.sectionname`, `Semaine 48`, `W48`…) |
+| `course_tab` | onglets de cours (cliqués seulement si le lien reste sur la page) |
+| `section_toggle` | blocs repliés à déplier (`aria-expanded='false'`) |
 
 ### Liste des activités d'un cours
 

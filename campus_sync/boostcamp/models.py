@@ -32,6 +32,21 @@ def normalize_status(text: str) -> str:
 
 
 @dataclass
+class ProseDeadline:
+    """A deadline expressed in prose rather than by a structured field.
+
+    Example: "chaque dimanche à 23h55 de chaque semaine concernée". ``due`` is
+    the next occurrence of the rule at extraction time; ``rule`` keeps the
+    original wording so the reader can verify it.
+    """
+
+    due: datetime | None
+    rule: str
+    evidence: str
+    confidence: str = "moyenne"
+
+
+@dataclass
 class Course:
     title: str
     url: str
@@ -50,6 +65,11 @@ class Assignment:
     instructions: str = ""
     source: str = "cours"
     snippet: str = ""
+    section: str = ""
+    week: str = ""
+    deadline_rule: str = ""
+    confidence: str = "moyenne"
+    evidence: str = ""
 
     @property
     def key(self) -> str:
@@ -83,6 +103,11 @@ class Assignment:
             "instructions": self.instructions,
             "source": self.source,
             "snippet": self.snippet,
+            "section": self.section,
+            "week": self.week,
+            "deadline_rule": self.deadline_rule,
+            "confidence": self.confidence,
+            "evidence": self.evidence,
         }
 
 

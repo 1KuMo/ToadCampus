@@ -1,0 +1,26 @@
+[Unit]
+Description=Campus Sync continuous refresh (mail, schedule, Boostcamp, SoWeSign, Discord)
+Documentation=file://%h/campus-sync/README.md
+After=network-online.target
+Wants=network-online.target
+# Décommente si Proton Mail Bridge est un service utilisateur :
+# After=protonmail-bridge.service
+# Wants=protonmail-bridge.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/campus-sync
+ExecStart=%h/campus-sync/.venv/bin/python %h/campus-sync/sync.py watch
+Environment=PYTHONUNBUFFERED=1
+# Exit code 2 means a manual action is required (Boostcamp 2FA, expired
+# SoWeSign refresh token). Do not restart in a loop: leave the unit failed
+# and visible in `systemctl --user status`.
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5min
+TimeoutStartSec=30min
+Nice=10
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -79,6 +79,43 @@ DEFAULT_SELECTORS: dict[str, Any] = {
         ".course-title",
     ],
 
+    # Course sections / weekly blocks (W48, "Semaine 48", tabs, Moodle sections).
+    # Moodle renders all sections in the same page most of the time, so a DOM
+    # scan is more reliable than clicking every tab.
+    "course_section": [
+        "li.section.main",
+        "li.section",
+        "div.section.main",
+        "div[data-sectionid]",
+        ".course-section",
+        "section.section",
+        "[data-region='course-content'] > ul > li",
+        "[data-region='section']",
+    ],
+    "section_title": [
+        "h3.sectionname",
+        ".sectionname",
+        "[data-region='section-title']",
+        ".section-title",
+        "h3",
+        "h4",
+        "a[href*='section=']",
+    ],
+    "direct_assignment_link": [
+        "a[href*='/mod/assign/view.php']",
+        "a[href*='/mod/assign/']",
+    ],
+    # Tabs / collapsed blocks: clicked only when they stay on the same page.
+    "course_tab": [
+        "a.nav-link[data-toggle='tab']",
+        "a[data-toggle='tab']",
+        "[role='tab']",
+    ],
+    "section_toggle": [
+        "a[data-toggle='collapse'][aria-expanded='false']",
+        "button[data-toggle='collapse'][aria-expanded='false']",
+    ],
+
     # Activity/assignment rows on a course page.
     "assignment_item": [
         "li.activity.modtype_assign",

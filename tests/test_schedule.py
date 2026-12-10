@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 import unittest
 from datetime import datetime
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from campus_sync.config import ScheduleConfig
+from campus_sync.schedule.models import ScheduleEvent
 from campus_sync.schedule.normalize import group_by_day, parse_calendar
+from campus_sync.schedule.render import render_schedule
 
 TZ = ZoneInfo("Europe/Paris")
 NOW = datetime(2026, 12, 8, 8, 0, tzinfo=TZ)
@@ -117,6 +120,128 @@ class ScheduleTests(unittest.TestCase):
         grouped = group_by_day(events)
         self.assertIn(datetime(2026, 12, 8, tzinfo=TZ).date(), grouped)
         self.assertGreaterEqual(len(grouped[datetime(2026, 12, 8, tzinfo=TZ).date()]), 1)
+
+
+class RenderTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 10, 13, 0, tzinfo=TZ)
+
+    def event(self, title, start_hour, end_hour, **overrides) -> ScheduleEvent:
+        values = {
+            "uid": title,
+            "title": title,
+            "start": datetime(2026, 12, 10, start_hour, tzinfo=TZ),
+            "end": (
+                datetime(2026, 12, 10, end_hour, tzinfo=TZ)
+                if end_hour is not None
+                else None
+            ),
+            "all_day": False,
+        }
+        values.update(overrides)
+        return ScheduleEvent(**values)
+
+    def render(self, events) -> str:
+        return render_schedule(
+            events,
+            cfg=SimpleNamespace(timezone_name="Europe/Paris"),
+            window_start=datetime(2026, 12, 8, tzinfo=TZ),
+            window_end=datetime(2026, 12, 22, tzinfo=TZ),
+            now=self.NOW,
+        )
+
+    def test_groups_by_day_and_marks_current_state(self) -> None:
+        text = self.render(
+            [
+                self.event("Mathématiques", 10, 12, room="B204"),
+                self.event("Physique", 12, 14, room="Labo"),
+                self.event("Anglais", 14, 16, room="C101"),
+            ]
+        )
+
+        self.assertIn("## Semaine 50", text)
+        self.assertIn("### Jeudi 10 décembre · **aujourd'hui**", text)
+        self.assertIn("⚪ terminé", text)
+        self.assertIn("🟢 **en cours**", text)
+        self.assertIn("**Prochain :**", text)
+        self.assertIn("`10:00–12:00`", text)
+        body = text[text.index("### Jeudi") :]
+        maths = body.index("Mathématiques")
+        physique = body.index("Physique")
+        anglais = body.index("Anglais")
+        self.assertLess(maths, physique)
+        self.assertLess(physique, anglais)
+
+    def test_details_teacher_and_cancelled(self) -> None:
+        text = self.render(
+            [
+                self.event(
+                    "Cours annulé",
+                    14,
+                    16,
+                    teacher="M. Dupont",
+                    cancelled=True,
+                    notes="Salle changée",
+                ),
+                self.event("Examen final", 0, None, all_day=True, room="Amphi A"),
+            ]
+        )
+
+        self.assertIn("~~Cours annulé~~", text)
+        self.assertIn("🚫 **annulé**", text)
+        self.assertIn("_M. Dupont_", text)
+        self.assertIn("**Notes :** Salle changée", text)
+        self.assertIn("`Journée`", text)
+        self.assertIn("Examen / évaluation", text)
+
+    def test_cohort_and_type_suffixes_are_cleaned(self) -> None:
+        text = self.render(
+            [
+                self.event(
+                    "Design & Data Visualisation - JAAFAR ROUA - "
+                    "Bch B1 Intelligence Artificielle Gr2 (inter) - CRS",
+                    8,
+                    10,
+                    room="Salle EM224 (Laboratoire Electronique) - EIFFEL 1 (Meet-up)",
+                    notes=(
+                        "Matière : Design & Data Visualisation\n"
+                        "TD : Bch B1 Intelligence Artificielle Gr2 (inter)\n"
+                        "Type : CRS\n"
+                        "Contenu pédagogique de cette séance :\n"
+                        "contenu\n"
+                        "Appel en ligne\n"
+                        "SoWeSign avec le code établissement 7705\n"
+                        "Svp, ajoutez vos documents ici..."
+                    ),
+                )
+            ]
+        )
+
+        self.assertIn("**Design & Data Visualisation**", text)
+        self.assertIn("_JAAFAR ROUA_", text)
+        self.assertIn("📍 Salle EM224 (Laboratoire Electronique) · EIFFEL 1", text)
+        self.assertNotIn("Bch B1", text)
+        self.assertNotIn("CRS", text)
+        self.assertNotIn("SoWeSign avec", text)
+        self.assertNotIn("Svp, ajoutez", text)
+
+    def test_type_is_shown_when_it_is_not_a_plain_course(self) -> None:
+        text = self.render(
+            [
+                self.event(
+                    "Front-End Web Development - Bch B1 Intelligence Artificielle "
+                    "Gr2 (inter) - ELEARNING",
+                    17,
+                    19,
+                )
+            ]
+        )
+        self.assertIn("**Front-End Web Development**", text)
+        self.assertIn("**Type :** E-learning", text)
+        self.assertNotIn("Bch B1", text)
+
+    def test_empty_window_message(self) -> None:
+        text = self.render([])
+        self.assertIn("Aucun cours dans la fenêtre", text)
 
 
 if __name__ == "__main__":
